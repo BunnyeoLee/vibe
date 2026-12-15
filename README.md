@@ -28,7 +28,7 @@
    - Email: `admin@users.vibe-lms.app` / Password: 관리자 비밀번호 / **Auto Confirm User 체크**
    - 웹앱에서는 아이디 `admin` 과 이 비밀번호로 로그인합니다.
 4. **AI 서버 함수 배포**: Edge Functions → Deploy a new function → Via Editor → 이름 `ai` → `supabase/functions/ai/index.ts` 내용 붙여넣기 → Deploy
-5. **Claude API 키 등록**: Edge Functions → Secrets → `ANTHROPIC_API_KEY` = (console.anthropic.com 에서 만든 키)
+5. **AI 키 등록**: Edge Functions → Secrets → `GEMINI_API_KEY` (aistudio.google.com, 무료) 또는 `ANTHROPIC_API_KEY`. 키가 없으면 AI 버튼이 "Claude에서 열기"로 연수생 본인 계정에서 실습하게 안내합니다.
 6. **웹 주소 만들기**: GitHub 저장소 Settings → Pages → Branch `main` / `/ (root)` → Save
    - 잠시 뒤 `https://bunnyeolee.github.io/vibe/` 에서 열립니다.
 7. (권장) Authentication → Rate Limits 에서 가입·로그인 횟수 제한을 넉넉히 올리기 (한 교실에서 동시에 가입할 때 막히지 않도록)
