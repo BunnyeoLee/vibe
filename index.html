@@ -230,6 +230,7 @@ tr.click:hover td{background:var(--panel2)}
 @media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
 </style>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
 <script src="content.js"></script>
 <script>
 {
@@ -237,10 +238,14 @@ const C = window.COURSE;
 const LESSONS = C.lessons;
 const ALLSTEPS = LESSONS.flatMap(l => l.steps.map(s => ({...s, L: l})));
 const TOTAL_STEPS = ALLSTEPS.length;
-const ADMIN_HASH = 'f8d9918847e2a0dda9e021251532a82e8e04c291dd352f10cb998f46414bfffa';
-const S = { db:null, user:null, uid:null, assets:null, sample:null, dl:null, me:null, prog:null, ans:{}, subs:null,
+/* ── Supabase 연결 설정 (공개용 값: 웹페이지에 들어가도 안전) ── */
+const SB_URL = 'https://dndozbwkhjrupjuafqne.supabase.co';
+const SB_KEY = 'sb_publishable_VIAwUD_QaJRAGpjiNfVnVA_i7zz7F4R';
+const ID_DOMAIN = 'users.vibe-lms.app';            /* 아이디 → 로그인용 메일 변환 도메인 */
+const ADMIN_EMAIL = 'admin@' + ID_DOMAIN;          /* setup.sql 의 admin_email() 과 같아야 함 */
+const S = { sb:null, uid:null, me:null, prog:null, ans:{}, subs:null,
   view:'dash', lesson:0, step:0, proj:null, pf:{l:0,t:'all'}, admin:false, A:null, adminTab:'people', adminSel:null, aiAbort:null,
-  lastAct:Date.now(), hb:null, sessIdx:-1, tick:0, chat:[], readOnly:false, ready:false };
+  lastAct:Date.now(), hb:null, sessIdx:-1, tick:0, chat:[], ready:false, dl:true, assets:true };
 const app = document.getElementById('app');
 
 /* ── 유틸 ── */
@@ -251,13 +256,14 @@ function fmtDT(t){ if(!t) return '—'; const d=new Date(t); return `${d.getFull
 function fmtDur(sec){ sec=Math.round(sec||0); const h=Math.floor(sec/3600), m=Math.floor(sec%3600/60); return h ? `${h}시간 ${m}분` : `${m}분`; }
 function fmtClock(sec){ sec=Math.max(0,Math.round(sec)); return `${pad(Math.floor(sec/3600))}:${pad(Math.floor(sec%3600/60))}:${pad(sec%60)}`; }
 function isToday(t){ if(!t) return false; const a=new Date(t), b=new Date(); return a.toDateString()===b.toDateString(); }
-async function sha(s){ const b=await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
 function rid(){ const a=new Uint8Array(12); crypto.getRandomValues(a); return [...a].map(x=>x.toString(16).padStart(2,'0')).join(''); }
-function toast(t){ const el=document.createElement('div'); el.className='toast'; el.textContent=t; document.body.appendChild(el); setTimeout(()=>el.remove(),2600); }
-function ss(k,v){ try{ if(v===undefined) return sessionStorage.getItem(k); if(v===null) sessionStorage.removeItem(k); else sessionStorage.setItem(k,v);}catch(e){ return null; } }
+function toast(t){ const el=document.createElement('div'); el.className='toast'; el.textContent=t; document.body.appendChild(el); setTimeout(()=>el.remove(),2800); }
 async function copy(t){ try{ await navigator.clipboard.writeText(t); toast('복사했습니다'); }catch(e){ toast('복사가 막혀 있습니다. 직접 선택해 복사해 주세요'); } }
 const clean = t => String(t||'').replace(/\*\*(.+?)\*\*/g,'$1').replace(/^#{1,4}\s*/gm,'').replace(/^\s*[-*]\s+/gm,'• ');
-async function getFresh(ref){ let s; for(let i=0;i<4;i++){ s=await ref.get(); if(s.exists || !s.metadata?.fromCache) return s; await new Promise(r=>setTimeout(r,1200)); } return s; }
+const ts = v => v ? new Date(v).getTime() : null;
+/* 파일 내려받기 (일반 웹 방식) */
+const DL = { async save({filename, data}){ const blob = data instanceof Blob ? data : new Blob([data], {type:'text/plain;charset=utf-8'}); const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u), 4000); return {status:'saved'}; } };
+S.dl = DL;
 
 /* ── 진도 계산 ── */
 function stats(prog, subsN){
@@ -276,31 +282,32 @@ function stats(prog, subsN){
   return { per, dsum, rate: dsum/TOTAL_STEPS, avgQ, min, projN, crit, pass: crit.every(c=>c.ok) };
 }
 
-/* ── 저장 (문서마다 한 번에 하나씩) ── */
-const chains = {}; const timers = {};
-function queueWrite(path, fn){ chains[path] = (chains[path]||Promise.resolve()).then(fn).catch(e => { console.warn('save', path, e); if(e && e.code==='invalid_argument'){ S.readOnly=true; toast('저장 권한이 없습니다. 연수 담당자에게 참여자(Contributor) 권한을 요청하세요.'); } else if(e && e.code==='quota_exceeded'){ toast('저장 공간이 가득 찼습니다. 연수 담당자에게 알려 주세요.'); } }); return chains[path]; }
-function saveProg(now){ if(!S.prog||S.admin) return; clearTimeout(timers.prog); const go=()=>{ const body=JSON.parse(JSON.stringify(S.prog)); return queueWrite('prog', ()=>S.db.doc('progress/'+S.uid).set(body)); }; if(now) return go(); timers.prog=setTimeout(go,800); }
-function saveAns(key, now){ clearTimeout(timers['a'+key]); const go=()=>{ const body=JSON.parse(JSON.stringify(S.ans[key]||{})); body.key=key; body.at=Date.now(); return queueWrite('a'+key, ()=>S.db.doc(`answers/${S.uid}/k/${key}`).set(body)); }; if(now) return go(); timers['a'+key]=setTimeout(go,1000); }
-function saveSubs(){ const body=JSON.parse(JSON.stringify(S.subs)); return queueWrite('subs', ()=>S.db.doc('subs/'+S.uid).set(body)); }
+/* ── 저장 (항목마다 한 번에 하나씩) ── */
+const chains = {}; const timers = {}; let warned = 0;
+function queueWrite(path, fn){ chains[path] = (chains[path]||Promise.resolve()).then(async()=>{ const r = await fn(); if(r && r.error) throw r.error; }).catch(e => { console.warn('save', path, e); if(Date.now()-warned>20000){ warned=Date.now(); toast('저장하지 못했습니다. 인터넷 연결을 확인해 주세요.'); } }); return chains[path]; }
+function saveProg(now){ if(!S.prog||S.admin) return; clearTimeout(timers.prog); const go=()=>{ const body=JSON.parse(JSON.stringify(S.prog)); return queueWrite('prog', ()=>S.sb.from('progress').upsert({ user_id:S.uid, data:body, updated_at:new Date().toISOString() })); }; if(now) return go(); timers.prog=setTimeout(go,800); }
+function saveAns(key, now){ clearTimeout(timers['a'+key]); const go=()=>{ const body=JSON.parse(JSON.stringify(S.ans[key]||{})); body.at=Date.now(); return queueWrite('a'+key, ()=>S.sb.from('answers').upsert({ user_id:S.uid, key, data:body, updated_at:new Date().toISOString() })); }; if(now) return go(); timers['a'+key]=setTimeout(go,1000); }
 function A(key){ return S.ans[key] || (S.ans[key] = {v:{}}); }
+const toEmail = id => id==='admin' ? ADMIN_EMAIL : `${id}@${ID_DOMAIN}`;
 
 /* ── 부팅 ── */
 async function boot(){
-  const cu = window.claude?.use;
-  if(!cu){ authCard(); return; }
-  try{ S.db = await cu('db'); }catch(e){ S.db=null; }
-  try{ S.user = await cu('user'); }catch(e){ S.user=null; }
-  try{ S.uid = S.user ? await S.user.id() : null; }catch(e){ S.uid=null; }
-  const lim = p => Promise.race([p.catch(()=>null), new Promise(r=>setTimeout(()=>r(null),8000))]);
-  [S.assets, S.sample, S.dl] = await Promise.all([lim(cu('assets')), lim(cu('sample')), lim(cu('downloads'))]);
-  if(!S.assets) cu('assets').then(a=>{ if(a){ S.assets=a; if(S.view==='submit' && S.prog) render(); } }).catch(()=>{});
-  if(!S.sample) cu('sample').then(a=>{ if(a) S.sample=a; }).catch(()=>{});
-  try{ const w = S.user ? await S.user.can('data.write') : null; if(w===false) S.readOnly=true; }catch(e){}
+  if(!window.supabase){ S.ready=true; authCard('서버 연결 도구를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침해 주세요.'); return; }
+  S.sb = window.supabase.createClient(SB_URL, SB_KEY, { auth:{ persistSession:true, autoRefreshToken:true } });
   S.ready = true;
-  const saved = ss('vc_login');
-  if(saved==='admin') { await enterAdmin(); return; }
-  if(saved && S.db && saved===S.uid){ const ok = await resume(); if(ok) return; }
+  try{
+    const { data } = await S.sb.auth.getSession();
+    if(data && data.session){ await afterAuth(data.session.user); return; }
+  }catch(e){ console.warn(e); }
   authCard();
+}
+async function afterAuth(user){
+  S.uid = user.id;
+  const { data: prof, error } = await S.sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
+  if(error || !prof){ await S.sb.auth.signOut(); return authCard('회원 정보를 찾지 못했습니다. 관리자에게 문의해 주세요.'); }
+  S.me = { name: prof.name, email: prof.email, loginId: prof.login_id, createdAt: ts(prof.created_at) };
+  if(prof.login_id === 'admin' || user.email === ADMIN_EMAIL) return enterAdmin();
+  return startTraining();
 }
 
 /* ── 인증 화면 ── */
@@ -308,29 +315,26 @@ let authTab = 'login';
 function authCard(msg){
   const card = document.getElementById('authcard');
   if(!card){ renderAuthShell(); return authCard(msg); }
-  const noDb = !S.db || !S.uid;
   card.innerHTML = `
   <div class="tabs" role="tablist">
     <button role="tab" aria-selected="${authTab==='login'}" data-act="authtab" data-t="login">로그인</button>
     <button role="tab" aria-selected="${authTab==='join'}" data-act="authtab" data-t="join">회원가입</button>
   </div>
-  ${noDb && S.ready ? `<div class="msg err">이 화면은 claude.ai에 로그인한 상태로, 연수 담당자가 공유한 링크로 열어야 학습 기록이 저장됩니다. (관리자 로그인은 가능합니다)</div>`:''}
-  ${S.readOnly ? `<div class="msg info">현재 계정은 읽기 전용 권한입니다. 학습 기록을 저장하려면 연수 담당자에게 <b>참여자(Contributor)</b> 권한을 요청하세요.</div>`:''}
   ${authTab==='login' ? `
   <form id="flogin" autocomplete="on">
-    <label class="f" for="lid">아이디</label><input class="t" id="lid" name="username" autocomplete="username" required>
+    <label class="f" for="lid">아이디</label><input class="t" id="lid" name="username" autocomplete="username" required autocapitalize="off">
     <label class="f" for="lpw">비밀번호</label><input class="t" id="lpw" type="password" autocomplete="current-password" required>
     <div style="margin-top:18px"><button class="btn pri" style="width:100%" type="submit">로그인하고 연수 시작</button></div>
-    <p class="small muted" style="margin:12px 0 0">관리자는 관리자 아이디로 로그인하면 관리자 대시보드로 이동합니다.</p>
+    <p class="small muted" style="margin:12px 0 0">처음이면 위의 "회원가입"을 눌러 주세요. 관리자는 관리자 아이디로 로그인합니다.</p>
   </form>` : `
   <form id="fjoin" autocomplete="on">
     <label class="f" for="jname">이름</label><input class="t" id="jname" autocomplete="name" required maxlength="30">
     <label class="f" for="jmail">메일 주소</label><input class="t" id="jmail" type="email" autocomplete="email" required maxlength="80">
-    <label class="f" for="jid">아이디 <span class="hint">영문 소문자·숫자·_ 4~20자</span></label><input class="t" id="jid" autocomplete="username" required maxlength="20">
+    <label class="f" for="jid">아이디 <span class="hint">영문 소문자·숫자·_ 4~20자</span></label><input class="t" id="jid" autocomplete="username" required maxlength="20" autocapitalize="off">
     <label class="f" for="jpw">비밀번호 <span class="hint">6자 이상</span></label><input class="t" id="jpw" type="password" autocomplete="new-password" required>
     <label class="f" for="jpw2">비밀번호 확인</label><input class="t" id="jpw2" type="password" autocomplete="new-password" required>
     <div style="margin-top:18px"><button class="btn hot" style="width:100%" type="submit">가입하고 연수 시작</button></div>
-    <p class="small muted" style="margin:12px 0 0">가입 정보는 이 연수의 관리자만 볼 수 있으며, 비밀번호는 암호화(해시)해 저장합니다. 아이디는 지금 접속한 Claude 계정에 연결됩니다.</p>
+    <p class="small muted" style="margin:12px 0 0">가입 정보와 학습 기록은 이 연수의 관리자만 볼 수 있으며, 비밀번호는 암호화되어 저장됩니다.</p>
   </form>`}
   <div id="amsg">${msg?`<div class="msg err">${esc(msg)}</div>`:''}</div>`;
 }
@@ -339,24 +343,12 @@ function amsg(t, kind='err'){ const m=document.getElementById('amsg'); if(m) m.i
 
 async function doLogin(id, pw){
   id = id.trim().toLowerCase();
-  if(id === 'admin'){
-    if(await sha('vibe-admin:'+pw) === ADMIN_HASH){ ss('vc_login','admin'); await enterAdmin(); } else amsg('관리자 비밀번호가 올바르지 않습니다.');
-    return;
-  }
-  if(!S.db || !S.uid) return amsg('저장소에 연결되지 않았습니다. claude.ai에 로그인한 상태로 공유 링크를 열어 주세요.');
+  if(!S.sb) return amsg('서버에 연결되지 않았습니다. 새로고침해 주세요.');
+  if(!/^[a-z0-9_]{4,20}$/.test(id) && id!=='admin') return amsg('아이디를 다시 확인해 주세요.');
   amsg('확인 중…','info');
-  try{
-    const acc = await getFresh(S.db.doc('accounts/'+S.uid));
-    if(!acc.exists){
-      const lg = await S.db.doc('logins/'+id).get();
-      if(lg.exists && lg.data().uid !== S.uid) return amsg('이 아이디는 다른 Claude 계정에서 가입되었습니다. 가입할 때 쓴 Claude 계정으로 접속해 주세요.');
-      return amsg('등록되지 않은 아이디입니다. 먼저 회원가입을 해 주세요.');
-    }
-    const a = acc.data();
-    if(a.loginId !== id) return amsg(`지금 Claude 계정에는 '${a.loginId}' 아이디로 가입되어 있습니다.`);
-    if(await sha(a.salt + ':' + pw) !== a.pw) return amsg('비밀번호가 올바르지 않습니다.');
-    S.me = a; ss('vc_login', S.uid); await startTraining();
-  }catch(e){ console.warn(e); amsg('로그인 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요.'); }
+  const { data, error } = await S.sb.auth.signInWithPassword({ email: toEmail(id), password: pw });
+  if(error){ console.warn(error); return amsg(/confirm/i.test(error.message) ? '가입 확인이 끝나지 않은 계정입니다. 관리자에게 문의해 주세요.' : '아이디 또는 비밀번호가 올바르지 않습니다.'); }
+  await afterAuth(data.user);
 }
 async function doJoin(f){
   const name=f.jname.value.trim(), mail=f.jmail.value.trim(), id=f.jid.value.trim().toLowerCase(), pw=f.jpw.value, pw2=f.jpw2.value;
@@ -366,33 +358,25 @@ async function doJoin(f){
   if(id==='admin') return amsg('사용할 수 없는 아이디입니다.');
   if(pw.length<6) return amsg('비밀번호는 6자 이상이어야 합니다.');
   if(pw!==pw2) return amsg('비밀번호 확인이 일치하지 않습니다.');
-  if(!S.db || !S.uid) return amsg('저장소에 연결되지 않았습니다. claude.ai에 로그인한 상태로 공유 링크를 열어 주세요.');
-  if(S.readOnly) return amsg('읽기 전용 권한이라 가입할 수 없습니다. 연수 담당자에게 참여자(Contributor) 권한을 요청하세요.');
+  if(!S.sb) return amsg('서버에 연결되지 않았습니다. 새로고침해 주세요.');
   amsg('가입 처리 중…','info');
-  try{
-    const acc = await getFresh(S.db.doc('accounts/'+S.uid));
-    if(acc.exists) return amsg(`이 Claude 계정은 이미 '${acc.data().loginId}' 아이디로 가입되어 있습니다. 로그인해 주세요.`);
-    const lref = S.db.doc('logins/'+id);
-    const lg = await lref.get();
-    if(lg.exists && lg.data().uid && lg.data().uid!==S.uid) return amsg('이미 사용 중인 아이디입니다.');
-    const salt = rid(); const now = Date.now();
-    const a = { name, email: mail, loginId:id, salt, pw: await sha(salt+':'+pw), createdAt: now };
-    await S.db.doc('accounts/'+S.uid).set(a);
-    await lref.set({ uid:S.uid, at: now });
-    S.me = a; ss('vc_login', S.uid); await startTraining(true);
-  }catch(e){ console.warn(e); amsg(e && e.code==='invalid_argument' ? '저장 권한이 없습니다. 연수 담당자에게 참여자(Contributor) 권한을 요청하세요.' : '가입 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요.'); }
-}
-async function resume(){
-  try{ const acc = await getFresh(S.db.doc('accounts/'+S.uid)); if(!acc.exists) return false; S.me = acc.data(); await startTraining(); return true; }catch(e){ return false; }
+  const { data, error } = await S.sb.auth.signUp({ email: toEmail(id), password: pw, options:{ data:{ name, real_email: mail } } });
+  if(error){ console.warn(error); const m = error.message||'';
+    return amsg(/registered|exists/i.test(m) ? '이미 사용 중인 아이디입니다. 다른 아이디를 입력해 주세요.' : /rate|limit|many/i.test(m) ? '가입 요청이 많아 잠시 막혔습니다. 1~2분 뒤 다시 시도해 주세요.' : /password/i.test(m) ? '비밀번호가 너무 단순합니다. 더 길게 만들어 주세요.' : '가입 중 문제가 생겼습니다: '+m); }
+  if(!data.session) return amsg('가입은 되었지만 바로 로그인되지 않았습니다. 관리자가 Supabase에서 "Confirm email" 설정을 꺼야 합니다.');
+  S.isNew = true; await afterAuth(data.user);
 }
 
 /* ── 연수 시작: 기록 불러오기 + 세션 ── */
-async function startTraining(isNew){
+async function startTraining(){
   app.innerHTML = `<main><div class="card">학습 기록을 불러오는 중…</div></main>`;
-  const pref = S.db.doc('progress/'+S.uid);
-  let ps = await getFresh(pref);
   const now = Date.now();
-  S.prog = ps.exists ? JSON.parse(JSON.stringify(ps.data())) : { done:{}, quiz:{}, proj:{}, totalSec:0, sessions:[], createdAt: now };
+  const [pr, an, sb] = await Promise.all([
+    S.sb.from('progress').select('data').eq('user_id', S.uid).maybeSingle(),
+    S.sb.from('answers').select('key,data').eq('user_id', S.uid),
+    S.sb.from('submissions').select('*').eq('user_id', S.uid).order('created_at')]);
+  if(pr.error){ app.innerHTML = `<main><div class="msg err">학습 기록을 불러오지 못했습니다. 새로고침해 주세요. (${esc(pr.error.message)})</div></main>`; return; }
+  S.prog = pr.data ? pr.data.data : { done:{}, quiz:{}, proj:{}, totalSec:0, sessions:[], createdAt: now };
   Object.assign(S.prog, { name:S.me.name, loginId:S.me.loginId });
   S.prog.done ||= {}; S.prog.quiz ||= {}; S.prog.proj ||= {}; S.prog.sessions ||= []; S.prog.totalSec ||= 0;
   if(!S.prog.firstStart) S.prog.firstStart = now;
@@ -400,11 +384,12 @@ async function startTraining(isNew){
   S.prog.sessions.push({ s:now, e:now, sec:0 }); if(S.prog.sessions.length>80) S.prog.sessions = S.prog.sessions.slice(-80);
   S.sessIdx = S.prog.sessions.length-1; S.sessStart = now; S.sessSec = 0;
   saveProg(true);
-  try{ const qs = await S.db.collection(`answers/${S.uid}/k`).get(); S.ans = {}; qs.docs.forEach(d=>{ S.ans[d.id] = JSON.parse(JSON.stringify(d.data())); }); }catch(e){ S.ans = {}; }
-  try{ const sd = await S.db.doc('subs/'+S.uid).get(); S.subs = sd.exists ? JSON.parse(JSON.stringify(sd.data())) : { name:S.me.name, loginId:S.me.loginId, items:[] }; }catch(e){ S.subs = { name:S.me.name, loginId:S.me.loginId, items:[] }; }
+  S.ans = {}; (an.data||[]).forEach(r=>{ S.ans[r.key] = r.data || {v:{}}; });
+  S.subs = { items: (sb.data||[]).map(subFromRow) };
   S.view = 'dash'; startHeartbeat(); render();
-  if(isNew) toast(`${S.me.name} 선생님, 환영합니다! 연수 시작 시각이 기록되었습니다.`);
+  if(S.isNew){ S.isNew=false; toast(`${S.me.name} 선생님, 환영합니다! 연수 시작 시각이 기록되었습니다.`); }
 }
+function subFromRow(r){ return { id:r.id, asset:r.path, title:r.title, lesson:r.lesson, track:r.track, note:r.note||'', file:r.file_name, size:r.size||0, ctype:r.ctype||'', at:ts(r.created_at), uid:r.user_id }; }
 function startHeartbeat(){
   clearInterval(S.hb);
   S.hb = setInterval(()=>{
@@ -416,7 +401,7 @@ function startHeartbeat(){
 }
 ['pointerdown','keydown','wheel','touchstart'].forEach(ev => addEventListener(ev, ()=>{ S.lastAct = Date.now(); }, {passive:true}));
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden' && S.prog && !S.admin) saveProg(true); });
-function logout(){ if(S.prog && !S.admin) saveProg(true); clearInterval(S.hb); ss('vc_login', null); Object.assign(S,{me:null,prog:null,ans:{},subs:null,admin:false,A:null,chat:[]}); location.hash=''; app.innerHTML=''; authTab='login'; renderAuthStatic(); }
+async function logout(){ if(S.prog && !S.admin){ await saveProg(true); } clearInterval(S.hb); try{ await S.sb.auth.signOut(); }catch(e){} Object.assign(S,{me:null,uid:null,prog:null,ans:{},subs:null,admin:false,A:null,chat:[],adminSel:null}); location.hash=''; authTab='login'; renderAuthStatic(); }
 function renderAuthStatic(){ app.innerHTML = AUTH_HTML; authCard(); }
 const AUTH_HTML = app.innerHTML;
 
@@ -591,20 +576,37 @@ function submitQuiz(form){
 
 /* ── AI ── */
 function abortAI(){ try{ S.aiAbort?.abort(); }catch(e){} S.aiAbort=null; }
-async function askAI(input, onText, tier){
-  if(!S.sample) throw { code:'not_granted' };
+async function askAI(input, onText, mode){
+  if(!S.sb) throw { code:'offline' };
   abortAI(); const ac = new AbortController(); S.aiAbort = ac;
-  const r = await S.sample(input, { onText: ({text})=>onText(text), signal: ac.signal, cache:false, modelTier: tier||'default' });
-  return r;
+  const { data:{ session } } = await S.sb.auth.getSession();
+  if(!session) throw { code:'auth' };
+  const messages = typeof input==='string' ? [{role:'user', content:input}] : input;
+  let res;
+  try{ res = await fetch(`${SB_URL}/functions/v1/ai`, { method:'POST', signal: ac.signal, headers:{ 'Content-Type':'application/json', apikey: SB_KEY, Authorization:'Bearer '+session.access_token }, body: JSON.stringify({ mode, messages }) }); }
+  catch(e){ if(e.name==='AbortError') throw e; throw { code:'nofunc' }; }
+  if(!res.ok){ let j={}; try{ j = await res.json(); }catch(_){} throw { code: j.error || (res.status===404?'nofunc':'http'), message: j.message || ('HTTP '+res.status) }; }
+  const reader = res.body.getReader(); const dec = new TextDecoder(); let buf='', text='', truncated=false;
+  while(true){
+    const { value, done } = await reader.read(); if(done) break;
+    buf += dec.decode(value, {stream:true}); const lines = buf.split('\n'); buf = lines.pop();
+    for(const ln of lines){ if(!ln.startsWith('data:')) continue; let ev; try{ ev = JSON.parse(ln.slice(5).trim()); }catch(_){ continue; }
+      if(ev.type==='content_block_delta' && ev.delta && ev.delta.type==='text_delta'){ text += ev.delta.text; onText(text); }
+      else if(ev.type==='message_delta' && ev.delta && ev.delta.stop_reason==='max_tokens') truncated = true;
+      else if(ev.type==='error') throw { code:'upstream', message: ev.error?.message || '' }; }
+  }
+  return { text, truncated };
 }
-function aiErr(e){ if(!e) return 'AI 응답을 받지 못했습니다.'; if(e.code==='not_granted') return 'AI 기능 사용이 허용되지 않았습니다. 화면의 동의 요청을 확인하거나 이 페이지를 claude.ai에서 열어 주세요.'; if(e.code==='rate_limited') return '요청이 많아 잠시 쉬어야 합니다. 1분 뒤 다시 시도해 주세요.'; if(e.name==='AbortError') return '생성을 멈췄습니다.'; return 'AI 응답 중 문제가 생겼습니다: '+(e.message||e.code||''); }
+function aiErr(e){ if(!e) return 'AI 응답을 받지 못했습니다.'; if(e.name==='AbortError') return '생성을 멈췄습니다.';
+  const m = { limit: e.message || '오늘 AI 사용 한도를 모두 썼습니다. 내일 다시 이용해 주세요.', auth:'로그인이 만료되었습니다. 다시 로그인해 주세요.', no_key:'관리자가 아직 AI 키를 설정하지 않았습니다.', nofunc:'AI 서버가 아직 준비되지 않았거나 인터넷 연결이 끊겼습니다.', offline:'서버에 연결되지 않았습니다.', upstream:'AI 서비스 응답에 문제가 있습니다. 잠시 후 다시 시도해 주세요.' };
+  return m[e.code] || ('AI 응답 중 문제가 생겼습니다: '+(e.message||e.code||'')); }
 async function aiFeedback(key){
   const s = ALLSTEPS.find(x=>x.key===key); const a = A(key);
   const filled = s.fields.map(f=>`- ${f.label}: ${(a.v[f.id]||'(비어 있음)')}`).join('\n');
   const box = document.getElementById('aibox'), out = document.getElementById('aiout'); if(!box) return;
   box.hidden = false; out.textContent = 'AI 코치가 읽고 있습니다…';
   const prompt = `당신은 교사 직무연수 「바이브 코딩 실전 과정」의 친절하고 구체적인 실습 코치입니다.\n연수생 교사가 [${s.L.no}차시 · ${s.title}] 단계에서 작성한 내용을 검토해 주세요.\n단계 안내: ${s.lead}\n\n작성 내용:\n${filled}\n\n다음 형식으로 한국어로 400~600자 이내로 답하세요. 마크다운 기호(#, **)는 쓰지 말고 번호와 줄바꿈만 사용합니다.\n1) 잘한 점\n2) 보완할 점 (구체적으로, 1~3개)\n3) 고쳐 쓴 예시 (가장 중요한 항목 하나를 더 구체적으로 다시 써 보기)\n학생 개인정보가 보이면 지우라고 안내하세요.`;
-  try{ const r = await askAI(prompt, t=>{ out.textContent = clean(t); }, 'quick'); a.ai = clean(r.text).slice(0,3000); out.textContent = a.ai; saveAns(key); }
+  try{ const r = await askAI(prompt, t=>{ out.textContent = clean(t); }, 'feedback'); a.ai = clean(r.text).slice(0,3000); out.textContent = a.ai; saveAns(key); }
   catch(e){ out.textContent = aiErr(e); }
 }
 function extractHTML(t){ const m = t.match(/```(?:html)?\s*([\s\S]*?)(```|$)/i); let h = m ? m[1] : t; const i = h.search(/<!doctype|<html/i); if(i>0) h = h.slice(i); return h.trim(); }
@@ -618,7 +620,7 @@ async function aiGenerate(host, userPrompt){
   const wrap = `${userPrompt}\n\n[출력 규칙] 위 요청을 만족하는 완전한 단일 HTML 문서 하나만 \`\`\`html 코드 블록으로 출력하세요. 설명 문장은 쓰지 마세요. 외부 파일·서버·라이브러리 없이 동작해야 하고, <meta charset="UTF-8">를 포함하며, localStorage를 쓸 때는 try/catch로 감싸 실패해도 동작하게 하세요. 코드는 간결하게 작성하세요.`;
   S.genHTML = '';
   try{
-    const r = await askAI(wrap, t=>{ const h = extractHTML(t); S.genHTML = h; code.textContent = h; st.textContent = `생성 중… ${h.length.toLocaleString()}자`; }, 'default');
+    const r = await askAI(wrap, t=>{ const h = extractHTML(t); S.genHTML = h; code.textContent = h; st.textContent = `생성 중… ${h.length.toLocaleString()}자`; }, 'html');
     const h = extractHTML(r.text); S.genHTML = h; code.textContent = h;
     if(!/<\w+/.test(h)){ st.textContent = 'HTML을 받지 못했습니다. 요청을 조금 더 구체적으로 바꿔 다시 시도해 보세요.'; return; }
     fr.hidden = false; fr.srcdoc = h;
@@ -676,7 +678,7 @@ function vSubmit(){
   <p class="muted" style="max-width:760px">연수에서 만든 작품(HTML 파일, 기획서 PDF, 화면 캡처 등)을 올려 주세요. <b>제출한 작품은 관리자만 열람</b>할 수 있으며 다른 연수생에게는 보이지 않습니다.</p>
   <div class="two">
   <form class="card" id="fsub">
-    ${can?'':`<div class="msg info">지금 계정에는 파일 업로드 권한이 없습니다. 연수 담당자에게 이 페이지의 <b>참여자(Contributor)</b> 권한을 요청하세요. (같은 조직 구성원만 업로드할 수 있습니다)</div>`}
+    
     <label class="f" for="stitle">작품 제목</label><input class="t" id="stitle" required maxlength="80" placeholder="예) 광합성 오답 복습 퀴즈 v2">
     <div class="two" style="gap:12px"><div><label class="f" for="slesson">관련 차시</label><select class="t" id="slesson"><option value="1">1차시 · 기획서</option><option value="2" selected>2차시 · 시제품</option><option value="3">3차시 · 최종 완성본</option></select></div>
     <div><label class="f" for="strack">분류</label><select class="t" id="strack"><option value="class">수업 콘텐츠</option><option value="work">업무 효율화</option></select></div></div>
@@ -702,11 +704,16 @@ async function doSubmit(f){
   else return say('파일을 고르거나 HTML 코드를 붙여넣어 주세요.');
   say('업로드 중…','info'); f.querySelector('button[type=submit]').disabled = true;
   try{
-    const up = await S.assets.upload(blob, { type });
-    const it = { id: rid(), asset: up.id, title, lesson: f.slesson.value, track: f.strack.value, note: f.snote.value.trim().slice(0,2000), file: name.slice(0,120), size: up.sizeBytes, ctype: up.contentType, at: Date.now() };
-    S.subs.name = S.me.name; S.subs.loginId = S.me.loginId; S.subs.items = [...(S.subs.items||[]), it];
-    await saveSubs(); toast('제출했습니다. 관리자만 열람할 수 있습니다.'); render();
-  }catch(e){ console.warn(e); f.querySelector('button[type=submit]').disabled=false; say(e&&e.code==='unsupported_type'?'이 파일 형식은 올릴 수 없습니다.':e&&e.code==='too_large'?'파일이 너무 큽니다(32MB 이하).':e&&e.code==='quota_or_state'?'저장 공간이 가득 찼습니다. 연수 담당자에게 알려 주세요.':'업로드에 실패했습니다. 잠시 후 다시 시도해 주세요.'); }
+    const ext = (name.split('.').pop()||'bin').toLowerCase().replace(/[^a-z0-9]/g,'') || 'bin';
+    const path = `${S.uid}/${Date.now()}_${rid().slice(0,8)}.${ext}`;
+    const up = await S.sb.storage.from('submissions').upload(path, blob, { contentType: type, upsert:false });
+    if(up.error) throw up.error;
+    const row = { user_id:S.uid, title, lesson: f.slesson.value, track: f.strack.value, note: f.snote.value.trim().slice(0,2000), file_name: name.slice(0,120), path, size: blob.size, ctype: type };
+    const ins = await S.sb.from('submissions').insert(row).select().single();
+    if(ins.error){ await S.sb.storage.from('submissions').remove([path]); throw ins.error; }
+    S.subs.items = [...(S.subs.items||[]), subFromRow(ins.data)];
+    toast('제출했습니다. 관리자만 열람할 수 있습니다.'); render();
+  }catch(e){ console.warn(e); f.querySelector('button[type=submit]').disabled=false; say(/size|large|exceed/i.test(e&&e.message||'')?'파일이 너무 큽니다(32MB 이하).':'업로드에 실패했습니다. 잠시 후 다시 시도해 주세요. ('+((e&&e.message)||'')+')'); }
 }
 
 /* ── AI 코치 ── */
@@ -726,23 +733,25 @@ async function sendChat(text){
   while(msgs.length && msgs[0].role!=='user') msgs.shift();
   msgs[0] = {role:'user', content: ctx+'\n\n질문: '+msgs[0].content};
   const box = document.getElementById('chat'); const b = document.createElement('div'); b.className='bub ai'; b.textContent='생각하는 중…'; box.appendChild(b); b.scrollIntoView({block:'nearest'});
-  try{ const r = await askAI(msgs, t=>{ b.textContent = clean(t); }, 'default'); S.chat.push({role:'assistant', content: clean(r.text)}); }
+  try{ const r = await askAI(msgs, t=>{ b.textContent = clean(t); }, 'chat'); S.chat.push({role:'assistant', content: clean(r.text)}); }
   catch(e){ b.textContent = aiErr(e); S.chat.pop(); }
 }
 
 /* ── 관리자 ── */
 async function enterAdmin(){
-  S.admin = true; ss('vc_login','admin');
+  S.admin = true;
   app.innerHTML = `<main><div class="card">관리자 데이터를 불러오는 중…</div></main>`;
   await loadAdmin(); renderAdmin();
 }
 async function loadAdmin(){
-  const A_ = { accounts:{}, progress:{}, subs:{}, err:null, canEdit:false, at:Date.now() };
-  try{ A_.canEdit = S.user ? !!(await S.user.canEdit()) : false; }catch(e){}
-  if(!S.db){ A_.err='저장소에 연결되지 않았습니다. claude.ai에 로그인한 상태로 열어 주세요.'; S.A=A_; return; }
+  const A_ = { accounts:{}, progress:{}, subs:{}, err:null, canEdit:true, at:Date.now() };
   try{
-    const [ac, pr, sb] = await Promise.all([S.db.collection('accounts').get(), S.db.collection('progress').get(), S.db.collection('subs').get()]);
-    ac.docs.forEach(d=>A_.accounts[d.id]=d.data()); pr.docs.forEach(d=>A_.progress[d.id]=d.data()); sb.docs.forEach(d=>A_.subs[d.id]=d.data());
+    const [ac, pr, sb] = await Promise.all([S.sb.from('profiles').select('*'), S.sb.from('progress').select('user_id,data'), S.sb.from('submissions').select('*').order('created_at')]);
+    const err = ac.error || pr.error || sb.error; if(err) throw err;
+    (ac.data||[]).forEach(r=>{ if(r.login_id!=='admin') A_.accounts[r.id] = { name:r.name, loginId:r.login_id, email:r.email||'', createdAt:ts(r.created_at) }; });
+    (pr.data||[]).forEach(r=>{ if(A_.accounts[r.user_id]) A_.progress[r.user_id] = r.data||{}; });
+    (sb.data||[]).forEach(r=>{ (A_.subs[r.user_id] ||= {items:[]}).items.push(subFromRow(r)); });
+    if((ac.data||[]).length<=1 && !(ac.data||[]).some(r=>r.login_id==='admin')) A_.canEdit = false;
   }catch(e){ A_.err='데이터를 불러오지 못했습니다: '+(e.message||e.code); }
   S.A = A_;
 }
@@ -766,7 +775,7 @@ function renderAdmin(){
     <div class="who"><span class="small">갱신 ${fmtDT(A_.at).slice(-5)}</span><button class="lnk" data-act="arefresh">새로고침</button><button class="lnk" data-act="logout">로그아웃</button></div></div></header>`;
   let inner = '';
   if(A_.err) inner += `<div class="msg err">${esc(A_.err)}</div>`;
-  if(!A_.canEdit) inner += `<div class="msg info" style="margin-bottom:14px">지금 접속한 Claude 계정은 이 페이지의 소유자·편집자가 아니어서 연수생 정보와 과제가 보이지 않습니다. 연수생 기록은 <b>연수 담당자(페이지 소유자) 계정</b>으로 관리자 로그인했을 때만 열람됩니다.</div>`;
+  if(!A_.canEdit) inner += `<div class="msg info" style="margin-bottom:14px">관리자 권한을 확인하지 못했습니다. Supabase 설정(setup.sql)이 실행되었는지 확인해 주세요.</div>`;
   if(S.adminSel) inner += vAdminDetail(ps.find(p=>p.id===S.adminSel));
   else if(S.adminTab==='subs') inner += vAdminSubs(allSubs);
   else inner += `<h1 style="font-size:clamp(28px,3.6vw,40px)">연수생 ${n}명 · 평균 진도 ${Math.round(avg(p=>p.st.rate)*100)}%</h1>
@@ -815,7 +824,7 @@ function vAdminDetail(p){
 async function loadAdminAnswers(p){
   const host = document.getElementById('adans'); if(!host) return;
   let ans = {};
-  try{ const qs = await S.db.collection(`answers/${p.id}/k`).get(); qs.docs.forEach(d=>ans[d.id]=d.data()); }catch(e){ host.innerHTML='<p class="muted">입력 내용을 불러오지 못했습니다.</p>'; return; }
+  try{ const r = await S.sb.from('answers').select('key,data').eq('user_id', p.id); if(r.error) throw r.error; (r.data||[]).forEach(x=>ans[x.key]=x.data||{}); }catch(e){ host.innerHTML='<p class="muted">입력 내용을 불러오지 못했습니다.</p>'; return; }
   const done = p.prog.done||{};
   const label = (s, fid) => { if(fid==='reflect') return '나의 정리'; const f=(s.fields||[]).find(x=>x.id===fid); return f?f.label:fid; };
   let html = LESSONS.map(l=>`<details ${l.no===1?'open':''}><summary style="font-weight:700;padding:8px 0">${l.no}차시 · ${esc(l.title)} — ${l.steps.filter(s=>done[s.key]).length}/${l.steps.length} 완료</summary>
@@ -828,13 +837,14 @@ async function loadAdminAnswers(p){
   html += `<details><summary style="font-weight:700;padding:8px 0">심화 프로젝트 기록 — ${pk.length}개 시작 · ${Object.keys(p.prog.proj||{}).length}개 완료</summary>${pk.map(k=>{ const pr=C.projects.find(x=>'P-'+x.id===k); const a=ans[k]; return `<div class="ans"><div class="row" style="justify-content:space-between"><b style="color:var(--ink)">${esc(pr?pr.title:k)}</b>${(p.prog.proj||{})[pr?.id]?'<span class="pill ok">완료</span>':'<span class="pill">진행 중</span>'}</div><b>나의 변형 계획</b><p>${esc(a.v?.plan||'—')}</p><b>실습 결과와 소감</b><p>${esc(a.v?.result||'—')}</p><p class="small muted">실습 단계 체크 ${(a.checks||[]).filter(Boolean).length}/4</p></div>`; }).join('')||'<p class="muted">기록 없음</p>'}</details>`;
   host.innerHTML = html;
 }
-async function fetchAsset(id){ const r = await fetch('/_blob/'+id); if(!r.ok) throw new Error('파일을 찾을 수 없습니다 ('+r.status+')'); return r.blob(); }
+async function fetchAsset(path){ const r = await S.sb.storage.from('submissions').download(path); if(r.error || !r.data) throw new Error('파일을 찾을 수 없습니다'); return r.data; }
 async function viewSub(b){
   const v = document.getElementById('viewer'); if(!v) return; const t = b.dataset.t||''; v.innerHTML = `<div class="card" style="margin-bottom:14px"><p class="muted">불러오는 중…</p></div>`;
   try{
     const head = `<div class="row" style="justify-content:space-between"><b>${esc(b.dataset.n)}</b><button class="btn sm" data-act="closeview">닫기</button></div>`;
-    if(t.startsWith('image/')) v.innerHTML = `<div class="card" style="margin-bottom:14px">${head}<img src="/_blob/${esc(b.dataset.a)}" alt="${esc(b.dataset.n)}" style="max-width:100%;margin-top:10px;border-radius:8px"></div>`;
-    else if(t.startsWith('video/')) v.innerHTML = `<div class="card" style="margin-bottom:14px">${head}<video src="/_blob/${esc(b.dataset.a)}" controls style="max-width:100%;margin-top:10px"></video></div>`;
+    if(t.startsWith('image/')) v.innerHTML = `<div class="card" style="margin-bottom:14px">${head}<img src="${URL.createObjectURL(await fetchAsset(b.dataset.a))}" alt="${esc(b.dataset.n)}" style="max-width:100%;margin-top:10px;border-radius:8px"></div>`;
+    else if(t.startsWith('video/')) v.innerHTML = `<div class="card" style="margin-bottom:14px">${head}<video src="${URL.createObjectURL(await fetchAsset(b.dataset.a))}" controls style="max-width:100%;margin-top:10px"></video></div>`;
+    else if(t==='application/pdf'){ const u=URL.createObjectURL(await fetchAsset(b.dataset.a)); v.innerHTML = `<div class="card" style="margin-bottom:14px">${head}<iframe src="${u}" title="PDF 보기" style="width:100%;height:600px;border:1px solid var(--line);border-radius:8px;margin-top:10px"></iframe></div>`; }
     else if(t.startsWith('text/') || t==='application/json'){ const txt = await (await fetchAsset(b.dataset.a)).text(); v.innerHTML = `<div class="card" style="margin-bottom:14px">${head}<p class="small muted">코드·텍스트 원문입니다(보안을 위해 이 화면에서 실행하지 않습니다). HTML 작품은 내려받아 브라우저에서 여세요.</p><div class="viewer"></div></div>`; v.querySelector('.viewer').textContent = txt.slice(0,60000); }
     else v.innerHTML = `<div class="card" style="margin-bottom:14px">${head}<p>이 형식(${esc(t)})은 미리보기를 지원하지 않습니다. "내려받기"로 확인하세요.</p></div>`;
     v.scrollIntoView({behavior:'smooth', block:'start'});
@@ -881,7 +891,7 @@ const ACT = {
   build: b => { const s=ALLSTEPS.find(x=>x.key===b.dataset.k); const a=A(s.key); const miss=s.fields.filter(f=>!(a.v[f.id]||'').trim()); if(miss.length) toast(`빈 칸: ${miss.map(f=>f.label).join(', ')}`); a.built=true; saveAns(s.key); showBuilt(s); refreshDone(s.key); },
   copybuilt: b => copy(A(b.dataset.k).text||''),
   'aigen-built': b => aiGenerate(document.getElementById('gen'), A(b.dataset.k).text||''),
-  aipolish: async b => { const host=document.getElementById('gen'); host.innerHTML='<div class="ai"><b>AI가 다듬은 발표문</b><div class="out" id="pol">다듬는 중…</div></div>'; const out=document.getElementById('pol'); try{ const r=await askAI(`다음은 교사 연수 3분 쇼케이스 발표 대본 초안입니다. 말하듯 자연스럽고 3분 분량(약 700자)이 되도록 다듬어 주세요. [문제와 기획] [실행 시연] [개선과 배움] 세 부분 제목을 대괄호로 표시하고, 마크다운 기호는 쓰지 마세요.\n\n${A(b.dataset.k).text}`, t=>{ out.textContent=clean(t); }, 'quick'); out.textContent=clean(r.text); }catch(e){ out.textContent=aiErr(e); } },
+  aipolish: async b => { const host=document.getElementById('gen'); host.innerHTML='<div class="ai"><b>AI가 다듬은 발표문</b><div class="out" id="pol">다듬는 중…</div></div>'; const out=document.getElementById('pol'); try{ const r=await askAI(`다음은 교사 연수 3분 쇼케이스 발표 대본 초안입니다. 말하듯 자연스럽고 3분 분량(약 700자)이 되도록 다듬어 주세요. [문제와 기획] [실행 시연] [개선과 배움] 세 부분 제목을 대괄호로 표시하고, 마크다운 기호는 쓰지 마세요.\n\n${A(b.dataset.k).text}`, t=>{ out.textContent=clean(t); }, 'polish'); out.textContent=clean(r.text); }catch(e){ out.textContent=aiErr(e); } },
   'aigen-raw': b => { let host=b.closest('.blk').querySelector('.genhost'); if(!host){ host=document.createElement('div'); host.className='genhost'; b.closest('.blk').appendChild(host); } aiGenerate(host, b.dataset.x); },
   copytext: b => copy(b.dataset.x),
   genstop: () => abortAI(),
@@ -893,7 +903,7 @@ const ACT = {
   copyproj: b => copy(A('P-'+b.dataset.id).v.prompt||''),
   genproj: b => aiGenerate(document.getElementById('pgen'), A('P-'+b.dataset.id).v.prompt||''),
   projdone: b => { S.prog.proj[b.dataset.id]=Date.now(); saveAns('P-'+b.dataset.id,true); saveProg(true); toast('프로젝트를 완료했습니다'); render(); },
-  delsub: async b => { const id=b.dataset.id; if(S.delConfirm!==id){ S.delConfirm=id; b.textContent='한 번 더 누르면 취소'; return; } const it=S.subs.items.find(x=>x.id===id); S.subs.items=S.subs.items.filter(x=>x.id!==id); await saveSubs(); try{ if(it && S.assets) await S.assets.delete(it.asset); }catch(e){} toast('제출을 취소했습니다'); render(); },
+  delsub: async b => { const id=b.dataset.id; if(S.delConfirm!==id){ S.delConfirm=id; b.textContent='한 번 더 누르면 취소'; return; } const it=S.subs.items.find(x=>x.id===id); const r = await S.sb.from('submissions').delete().eq('id', id); if(r.error) return toast('취소하지 못했습니다'); if(it) await S.sb.storage.from('submissions').remove([it.asset]); S.subs.items=S.subs.items.filter(x=>x.id!==id); toast('제출을 취소했습니다'); render(); },
   chip: b => sendChat(b.dataset.x),
   chatclear: () => { S.chat=[]; render(); },
   retake: () => { S.quizState=null; render(); },

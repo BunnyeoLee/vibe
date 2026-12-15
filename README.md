@@ -1,43 +1,50 @@
 # 바이브 코딩 실전 과정 — 연수 학습 웹앱
 
 교사 직무연수 「바이브 코딩 실전 과정」(1~3차시)을 단계별로 따라 하며 직접 입력하고 실습하는 웹앱입니다.
+연수생은 **Claude 가입 없이** 인터넷 주소만 열고, 웹앱에서 회원가입해 바로 연수를 시작합니다.
 
-## 파일 구성
+## 구성
+
+| 맡은 일 | 사용하는 서비스 |
+|---|---|
+| 웹페이지 주소 | GitHub Pages (이 저장소) |
+| 회원가입·학습 기록·과제 파일 저장 | Supabase |
+| AI 코치·AI 생성 미리보기 | Claude API (Supabase 서버 함수가 대신 호출, 키는 웹에 노출되지 않음) |
+
+## 파일
 
 | 파일 | 내용 |
 |---|---|
-| `index.html` | 웹앱 본체 (회원가입·로그인, 차시 학습, 형성평가, AI 코치, 과제 제출, 연수생 대시보드, 관리자 화면) |
-| `content.js` | 학습 내용 데이터 (1~3차시 34단계, 차시별 형성평가 8문항, 심화 프로젝트 24개, 이수 기준) |
+| `index.html` | 웹앱 본체 (회원가입·로그인, 차시 학습, 형성평가, AI 코치, 과제 제출, 대시보드, 관리자 화면) |
+| `content.js` | 학습 내용 (1~3차시 34단계, 형성평가, 심화 프로젝트 24개, 이수 기준) |
+| `supabase/setup.sql` | Supabase 표·보안 규칙·파일 저장소 설정 (SQL Editor에서 한 번 실행) |
+| `supabase/functions/ai/index.ts` | AI 중계 서버 함수 (Supabase Edge Function, 이름 `ai`) |
 
-## 주요 기능
+## 처음 설정 순서
 
-- **회원가입·로그인**: 이름·메일·아이디·비밀번호로 가입. 처음 로그인한 시각이 연수 시작 시각으로 기록됩니다.
-- **학습시간 기록**: 화면을 조작하는 동안만 15초 단위로 누적 (5분 이상 조작이 없으면 멈춤).
-- **1~3차시 단계 학습**: 읽고 확인 문제 풀기, 양식 작성, 체크리스트, 프롬프트 조립. 1차시 기획서가 2차시 프롬프트에 자동으로 채워집니다.
-- **AI 코치**: 작성 내용 피드백, 프롬프트로 HTML 웹앱 생성·미리보기, 질문 답변.
-- **형성평가**: 차시별 8문항, 재응시 가능(최고 점수 반영).
-- **심화 프로젝트 24개**: 차시마다 수업 콘텐츠 4개 + 업무 효율화 4개.
-- **과제 제출**: HTML·PDF·이미지 등 업로드, 관리자만 열람.
-- **관리자 화면**: 연수생 현황표, 개인별 입력 내용·접속 기록·평가 기록, 과제 열람·내려받기, CSV 내보내기.
+1. **SQL 실행**: Supabase → SQL Editor → `supabase/setup.sql` 내용 붙여넣기 → Run
+2. **메일 확인 끄기**: Authentication → Sign In / Providers → Email → **Confirm email 끄기** → Save
+3. **관리자 계정 만들기**: Authentication → Users → Add user → Create new user
+   - Email: `admin@users.vibe-lms.app` / Password: 관리자 비밀번호 / **Auto Confirm User 체크**
+   - 웹앱에서는 아이디 `admin` 과 이 비밀번호로 로그인합니다.
+4. **AI 서버 함수 배포**: Edge Functions → Deploy a new function → Via Editor → 이름 `ai` → `supabase/functions/ai/index.ts` 내용 붙여넣기 → Deploy
+5. **Claude API 키 등록**: Edge Functions → Secrets → `ANTHROPIC_API_KEY` = (console.anthropic.com 에서 만든 키)
+6. **웹 주소 만들기**: GitHub 저장소 Settings → Pages → Branch `main` / `/ (root)` → Save
+   - 잠시 뒤 `https://bunnyeolee.github.io/vibe/` 에서 열립니다.
+7. (권장) Authentication → Rate Limits 에서 가입·로그인 횟수 제한을 넉넉히 올리기 (한 교실에서 동시에 가입할 때 막히지 않도록)
 
-## 이수 기준 (content.js 맨 아래 `criteria`에서 바꿀 수 있음)
+## 선택 설정 (Edge Functions → Secrets)
 
-- 전체 학습 단계 80% 이상 완료
-- 차시별 형성평가 60점 이상
-- 누적 학습시간 150분 이상
-- 과제 1건 이상 제출
+- `AI_DAILY_LIMIT`: 연수생 1인 하루 AI 사용 횟수 (기본 40)
+- `MODEL_FAST`, `MODEL_SMART`: 사용할 Claude 모델 이름
 
-## 꼭 알아 둘 점
+## 이수 기준 (`content.js` 맨 아래 `criteria`에서 변경)
 
-이 웹앱은 **claude.ai 아티팩트(Artifact)** 환경에서 동작하도록 만들었습니다.
-회원 정보·학습 기록 저장, 과제 파일 업로드, AI 기능은 claude.ai가 제공하는 기능을 사용합니다.
+전체 단계 80% 이상 · 차시별 형성평가 60점 이상 · 누적 학습시간 150분 이상 · 과제 1건 이상
 
-- 이 저장소의 파일을 내 컴퓨터에서 열거나 GitHub Pages 등 다른 곳에 올리면 **화면과 학습 내용은 보이지만, 가입·저장·업로드·AI 기능은 작동하지 않습니다.**
-- 실제 연수는 claude.ai에 게시된 아티팩트 링크로 진행하세요.
-- 이 저장소는 프로그램의 **보관·백업·수정용**입니다. 학습 내용(문항, 프로젝트)을 고치려면 `content.js`를 수정하면 됩니다.
+## 보안
 
-## 보안 메모
-
-- 비밀번호는 해시(SHA-256)로 바꿔 저장합니다.
-- 연수생 정보와 과제는 아티팩트 소유자(연수 담당자) 계정에서만 열람됩니다.
-- 관리자 비밀번호는 관리자 화면 진입용이며, 데이터 보호는 아티팩트 소유자 권한이 담당합니다. 저장소가 공개(public)라면 관리자 비밀번호 변경을 권장합니다.
+- 연수생은 자기 기록만 보고 쓸 수 있고, 관리자 계정만 전체를 봅니다 (Supabase 보안 규칙).
+- 과제 파일은 비공개 저장소에 보관되어 본인과 관리자만 열 수 있습니다.
+- `index.html` 의 Supabase 주소와 publishable 키는 공개용 값이라 노출되어도 안전합니다.
+- **Secret 키, service_role 키, 데이터베이스 비밀번호, Claude API 키는 절대 이 저장소에 넣지 마세요.**
