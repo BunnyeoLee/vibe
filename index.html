@@ -597,6 +597,14 @@ async function askAI(input, onText, mode){
   }
   return { text, truncated };
 }
+const CLAUDE_NEW = 'https://claude.ai/new?q=';
+function aiFallback(el, e, promptText){
+  if(!el) return;
+  const setup = e && ['no_key','nofunc','limit','upstream','http'].includes(e.code);
+  if(!setup || !promptText){ el.textContent = aiErr(e); return; }
+  el.innerHTML = `<span>${esc(e.code==='limit' ? aiErr(e) : '이 연수 사이트의 AI는 지금 꺼져 있습니다.')} 아래 버튼을 누르면 <b>내 Claude 계정(무료)</b>에 이 요청이 그대로 채워진 채 새 창으로 열립니다. 보내기만 누르세요.</span>
+    <span class="row" style="margin-top:10px"><a class="btn sm hot" href="${CLAUDE_NEW + encodeURIComponent(promptText.slice(0,7000))}" target="_blank" rel="noopener">Claude에서 열기</a><button class="btn sm" data-act="copytext" data-x="${esc(promptText)}">요청문 복사 (ChatGPT·Gemini용)</button></span>`;
+}
 function aiErr(e){ if(!e) return 'AI 응답을 받지 못했습니다.'; if(e.name==='AbortError') return '생성을 멈췄습니다.';
   const m = { limit: e.message || '오늘 AI 사용 한도를 모두 썼습니다. 내일 다시 이용해 주세요.', auth:'로그인이 만료되었습니다. 다시 로그인해 주세요.', no_key:'관리자가 아직 AI 키를 설정하지 않았습니다.', nofunc:'AI 서버가 아직 준비되지 않았거나 인터넷 연결이 끊겼습니다.', offline:'서버에 연결되지 않았습니다.', upstream:'AI 서비스 응답에 문제가 있습니다. 잠시 후 다시 시도해 주세요.' };
   return m[e.code] || ('AI 응답 중 문제가 생겼습니다: '+(e.message||e.code||'')); }
@@ -607,7 +615,7 @@ async function aiFeedback(key){
   box.hidden = false; out.textContent = 'AI 코치가 읽고 있습니다…';
   const prompt = `당신은 교사 직무연수 「바이브 코딩 실전 과정」의 친절하고 구체적인 실습 코치입니다.\n연수생 교사가 [${s.L.no}차시 · ${s.title}] 단계에서 작성한 내용을 검토해 주세요.\n단계 안내: ${s.lead}\n\n작성 내용:\n${filled}\n\n다음 형식으로 한국어로 400~600자 이내로 답하세요. 마크다운 기호(#, **)는 쓰지 말고 번호와 줄바꿈만 사용합니다.\n1) 잘한 점\n2) 보완할 점 (구체적으로, 1~3개)\n3) 고쳐 쓴 예시 (가장 중요한 항목 하나를 더 구체적으로 다시 써 보기)\n학생 개인정보가 보이면 지우라고 안내하세요.`;
   try{ const r = await askAI(prompt, t=>{ out.textContent = clean(t); }, 'feedback'); a.ai = clean(r.text).slice(0,3000); out.textContent = a.ai; saveAns(key); }
-  catch(e){ out.textContent = aiErr(e); }
+  catch(e){ aiFallback(out, e, prompt); }
 }
 function extractHTML(t){ const m = t.match(/```(?:html)?\s*([\s\S]*?)(```|$)/i); let h = m ? m[1] : t; const i = h.search(/<!doctype|<html/i); if(i>0) h = h.slice(i); return h.trim(); }
 function aiPanel(){ return `<div class="ai" id="genbox"><div class="row" style="justify-content:space-between"><b>AI 생성 미리보기</b><span class="row"><button class="btn sm" data-act="genstop">멈춤</button><button class="btn sm" data-act="gencopy" disabled id="gencopy">코드 복사</button><button class="btn sm" data-act="gensave" disabled id="gensave">.html 저장</button></span></div>
@@ -626,7 +634,7 @@ async function aiGenerate(host, userPrompt){
     fr.hidden = false; fr.srcdoc = h;
     st.textContent = r.truncated ? '응답이 길어 일부가 잘렸습니다. 기능 수를 줄이거나 "핵심 기능 2가지만 먼저" 요청해 보세요.' : `완성! ${h.length.toLocaleString()}자 — 아래 미리보기에서 직접 눌러 보세요.`;
     document.getElementById('gencopy').disabled = false; document.getElementById('gensave').disabled = !S.dl;
-  }catch(e){ st.textContent = aiErr(e); }
+  }catch(e){ aiFallback(st, e, wrap + '\n\n(완성된 HTML 코드를 주면 내가 .html 파일로 저장해서 브라우저로 열어 볼게요.)'); }
 }
 
 /* ── 심화 프로젝트 ── */
@@ -734,7 +742,7 @@ async function sendChat(text){
   msgs[0] = {role:'user', content: ctx+'\n\n질문: '+msgs[0].content};
   const box = document.getElementById('chat'); const b = document.createElement('div'); b.className='bub ai'; b.textContent='생각하는 중…'; box.appendChild(b); b.scrollIntoView({block:'nearest'});
   try{ const r = await askAI(msgs, t=>{ b.textContent = clean(t); }, 'chat'); S.chat.push({role:'assistant', content: clean(r.text)}); }
-  catch(e){ b.textContent = aiErr(e); S.chat.pop(); }
+  catch(e){ aiFallback(b, e, msgs[msgs.length-1].content); S.chat.pop(); }
 }
 
 /* ── 관리자 ── */
@@ -891,7 +899,7 @@ const ACT = {
   build: b => { const s=ALLSTEPS.find(x=>x.key===b.dataset.k); const a=A(s.key); const miss=s.fields.filter(f=>!(a.v[f.id]||'').trim()); if(miss.length) toast(`빈 칸: ${miss.map(f=>f.label).join(', ')}`); a.built=true; saveAns(s.key); showBuilt(s); refreshDone(s.key); },
   copybuilt: b => copy(A(b.dataset.k).text||''),
   'aigen-built': b => aiGenerate(document.getElementById('gen'), A(b.dataset.k).text||''),
-  aipolish: async b => { const host=document.getElementById('gen'); host.innerHTML='<div class="ai"><b>AI가 다듬은 발표문</b><div class="out" id="pol">다듬는 중…</div></div>'; const out=document.getElementById('pol'); try{ const r=await askAI(`다음은 교사 연수 3분 쇼케이스 발표 대본 초안입니다. 말하듯 자연스럽고 3분 분량(약 700자)이 되도록 다듬어 주세요. [문제와 기획] [실행 시연] [개선과 배움] 세 부분 제목을 대괄호로 표시하고, 마크다운 기호는 쓰지 마세요.\n\n${A(b.dataset.k).text}`, t=>{ out.textContent=clean(t); }, 'polish'); out.textContent=clean(r.text); }catch(e){ out.textContent=aiErr(e); } },
+  aipolish: async b => { const host=document.getElementById('gen'); host.innerHTML='<div class="ai"><b>AI가 다듬은 발표문</b><div class="out" id="pol">다듬는 중…</div></div>'; const out=document.getElementById('pol'); try{ const r=await askAI(`다음은 교사 연수 3분 쇼케이스 발표 대본 초안입니다. 말하듯 자연스럽고 3분 분량(약 700자)이 되도록 다듬어 주세요. [문제와 기획] [실행 시연] [개선과 배움] 세 부분 제목을 대괄호로 표시하고, 마크다운 기호는 쓰지 마세요.\n\n${A(b.dataset.k).text}`, t=>{ out.textContent=clean(t); }, 'polish'); out.textContent=clean(r.text); }catch(e){ aiFallback(out, e, '다음은 교사 연수 3분 쇼케이스 발표 대본 초안입니다. 말하듯 자연스럽고 3분 분량(약 700자)이 되도록 다듬어 주세요.\n\n'+(A(b.dataset.k).text||'')); } },
   'aigen-raw': b => { let host=b.closest('.blk').querySelector('.genhost'); if(!host){ host=document.createElement('div'); host.className='genhost'; b.closest('.blk').appendChild(host); } aiGenerate(host, b.dataset.x); },
   copytext: b => copy(b.dataset.x),
   genstop: () => abortAI(),
